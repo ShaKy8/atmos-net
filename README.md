@@ -141,6 +141,13 @@ There is no authentication — the tailnet is the security boundary. Scope the
 rule to `tailscale0` rather than opening the port globally, and set
 `ATMOS_HOST=127.0.0.1` if you ever want it local-only.
 
+The server answers only requests addressed to `localhost`, to an IP address,
+or to this machine's own names (its hostname and its tailnet names). Anything
+else gets `403 host not allowed`, which stops a web page that points its own
+name at this machine from reading the console. To reach it under another name
+(a reverse proxy, a second DNS name), list the names in `ATMOS_ALLOWED_HOSTS`,
+comma separated.
+
 ## Desktop integration
 
 ```
@@ -257,6 +264,7 @@ All optional; set them in the environment (or the systemd unit).
 |----------|---------|---------|
 | `ATMOS_PORT` / `PORT` | `7777` | Port to listen on |
 | `ATMOS_HOST` | `::` | Address to bind. `::` is dual-stack; use `127.0.0.1` for local-only |
+| `ATMOS_ALLOWED_HOSTS` | unset | Extra names to answer to, comma separated. `localhost`, IP addresses and this machine's own names always work |
 | `ATMOS_HOME_NAME` `_ADMIN1` `_COUNTRY` | New York | Name of the starting location |
 | `ATMOS_HOME_LAT` `_LON` | 40.7128, -74.006 | Its coordinates |
 | `ATMOS_HOME_TZ` | from the forecast | IANA time zone, e.g. `Europe/London` |

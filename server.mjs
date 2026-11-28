@@ -9,6 +9,9 @@
  */
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -373,7 +376,12 @@ const SEVERITY_RANK = { extreme: 4, severe: 3, moderate: 2, minor: 1 };
 function hudSummary(bundle) {
   const now = Date.now();
   const out = { fetched: bundle.fetched, alert: null, rain: null, isDay: null,
-                sunrise: null, sunset: null, nextSunrise: null, aqi: null };
+                sunrise: null, sunset: null, nextSunrise: null, aqi: null,
+                // Which sources answered. `alert`, `rain` and `aqi` are null both
+                // when there is nothing and when the source could not be asked,
+                // so an NWS outage during a warning read as all clear. Added
+                // beside the fields the scripts and the HUD parse, not in their place.
+                ok: { alerts: bundle.alerts.ok, forecast: bundle.forecast.ok, air: bundle.air.ok } };
 
   if (bundle.alerts.ok) {
     let best = null;
@@ -636,7 +644,9 @@ const routes = {
    * alert, rain starting or ongoing, day/night and sun times, AQI. The bundle
    * is ~1.7k fifteen-minute slots per series, which is too much for a QML
    * client to parse every few minutes; this reduces it server-side from the
-   * same cache. Defaults to home when lat/lon are omitted.
+   * same cache. Defaults to home when lat/lon are omitted. `ok` says which
+   * of the three sources answered: a null field with its source down means
+   * "could not check", not "none".
    */
   async '/api/hud'(q) {
     const lat = q.has('lat') ? Number(q.get('lat')) : HOME.latitude;
@@ -1232,6 +1242,78 @@ const MIME = {
   '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
 };
 
+/*
+ * Which Host names this server answers to.
+ *
+ * There is no login, and no CORS header, so another site's page cannot read
+ * these routes. But a page can point its OWN name at 127.0.0.1 or at a tailnet
+ * address ("DNS rebinding"), and then the browser treats this server as that
+ * page's own origin and hands it every answer, the home coordinates in
+ * /api/config among them. Measured before this check: a request carrying
+ * `Host: evil.example` got 200 and the coordinates.
+ *
+ * Such a request arrives carrying the page's name in Host, which is the one
+ * thing it cannot fake. So a name is answered only when it is this machine's:
+ * localhost, its hostname (and .local), its tailnet names, and whatever
+ * ATMOS_ALLOWED_HOSTS adds (comma separated, for a reverse proxy or a second
+ * name). An IP address is always answered: rebinding needs a name. So is a
+ * request with no Host at all, which no browser sends.
+ */
+const OWN_NAMES = new Set();
+const ownName = (n) => {
+  const name = String(n ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (name) OWN_NAMES.add(name);
+};
+['localhost', os.hostname(), `${os.hostname()}.local`, ...(process.env.ATMOS_ALLOWED_HOSTS || '').split(',')].forEach(ownName);
+
+/**
+ * Whether a raw Host header names this machine. It reads the header itself,
+ * never the parsed URL: a request target such as `//localhost/api/config`
+ * replaces the host when it is resolved against the base, so the URL would
+ * say localhost whatever the header said.
+ */
+function hostAllowed(header, names) {
+  if (header == null || header === '') return true;
+  // A bracketed IPv6 address or a bare name, then an optional port, and nothing else.
+  const m = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(:\d{1,5})?$/i.exec(String(header));
+  if (!m) return false;
+  const name = m[1].toLowerCase().replace(/\.$/, '');
+  if (name.startsWith('[')) return net.isIPv6(name.slice(1, -1));
+  return net.isIPv4(name) || names.has(name);
+}
+
+/*
+ * The tailnet names come from `tailscale status`, which may not be up yet when
+ * this starts at login. So they are read at start and again when a name is
+ * turned away, at most once a minute and never with the blocking call: a
+ * hostile page could otherwise stall every request for the 2 s it may take.
+ * It never throws, because it is awaited above the route's try.
+ */
+let tailnetAsked = 0, tailnetAsking = null;
+function learnTailnetNames() {
+  if (tailnetAsking || Date.now() - tailnetAsked < MIN) return tailnetAsking;
+  tailnetAsked = Date.now();
+  tailnetAsking = new Promise((resolve) => {
+    execFile('tailscale', ['status', '--json', '--peers=false'], { timeout: 2000 }, (err, stdout) => {
+      try {
+        const self = err ? null : JSON.parse(stdout)?.Self;
+        if (self) [self.HostName, self.DNSName].forEach(ownName);
+      } catch { /* not JSON: the other names still work */ }
+      tailnetAsking = null;
+      resolve();
+    });
+  });
+  return tailnetAsking;
+}
+
+/** One line per refused name, and a cap so a page cannot fill the log with names. */
+const refusedHosts = new Set();
+function noteRefusedHost(header) {
+  if (refusedHosts.size >= 20 || refusedHosts.has(header)) return;
+  refusedHosts.add(header);
+  console.warn(`[host] refused ${JSON.stringify(String(header).slice(0, 80))}: add the name to ATMOS_ALLOWED_HOSTS if it is yours`);
+}
+
 /** Say which route a slow request was: nothing else records it. */
 function slowNote(route, t0) {
   const ms = Date.now() - t0;
@@ -1239,6 +1321,16 @@ function slowNote(route, t0) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // Before anything else: a refused name gets no route, no file and no purge.
+  const host = req.headers.host;
+  if (!hostAllowed(host, OWN_NAMES)) {
+    await learnTailnetNames();
+    if (!hostAllowed(host, OWN_NAMES)) {
+      noteRefusedHost(host);
+      return send(res, 403, 'host not allowed', 'text/plain');
+    }
+  }
+
   /*
    * A request this cannot parse is answered 400, not left unanswered.
    *
@@ -1313,6 +1405,7 @@ function send(res, status, body, type) {
 }
 
 server.listen(PORT, HOST, () => {
+  learnTailnetNames();
   console.log(`\n  ATMOS//NET online`);
   console.log(`  \x1b[36m→ http://localhost:${PORT}\x1b[0m`);
 

@@ -50,10 +50,20 @@ case "${target}" in
 esac
 
 # ------------------------------------------------------------ latest render
+#
+# Judged on the LATEST outcome, not on the whole boot's log: one failed render
+# used to read FAIL until the next reboot, however many good ones followed it.
+# A skipped run (display off, session locked) is not an outcome, and most
+# lines are skips, so the latest outcome is the last line that is not one:
+# otherwise a failure followed by "skipped (display off)" would read PASS.
 render_log="$(journalctl --user -u atmos-wallpaper -b --no-pager 2>/dev/null || true)"
-last_render="$(printf '%s\n' "${render_log}" | grep -E 'atmos-wallpaper: ' | tail -1 | sed 's/.*atmos-wallpaper\[[0-9]*\]: //' || true)"
-if printf '%s\n' "${render_log}" | grep -qE 'render produced no usable image|server not reachable'; then
-  FAIL "render: $(printf '%s\n' "${render_log}" | grep -E 'render produced no usable image|server not reachable' | tail -1 | sed 's/.*atmos-wallpaper\[[0-9]*\]: //')"
+render_lines="$(printf '%s\n' "${render_log}" | grep -E 'atmos-wallpaper: ' | sed 's/.*atmos-wallpaper\[[0-9]*\]: //' || true)"
+last_render="$(printf '%s\n' "${render_lines}" | grep -v '^atmos-wallpaper: skipped ' | tail -1 || true)"
+if printf '%s' "${last_render}" | grep -qE 'render produced no usable image|server not reachable'; then
+  FAIL "render: ${last_render}"
+elif [ -z "${last_render}" ] && [ -n "${render_lines}" ]; then
+  # Every run so far was skipped, so there is nothing to judge either way.
+  WARN "render: none this boot, every run was skipped; latest: $(printf '%s\n' "${render_lines}" | tail -1)"
 elif [ -z "${last_render}" ]; then
   if [ "${UP_SECS}" -lt "${BOOT_GRACE}" ]; then
     WARN "render: none yet (first one is due 3 min after boot, up ${UP_SECS}s)"

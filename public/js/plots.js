@@ -10,6 +10,7 @@ import { haloText,
   SERIES, STATUS, INK, DIM, FAINT, GHOST, SURFACE, MONO, MONO_SM, UI_LBL,
   tempColor, alpha, mixHex, neonLine, smoothPath, gridY, capBar, tag, tooltip,
   legend, nightBands, marker, niceTicks, fitTicks, fitStride, fitLabel, tagRow,
+  boxesOverlap,
 } from './charts.js';
 import { clamp, fmt as F, compass, wx } from './lib/util.js';
 
@@ -186,9 +187,21 @@ export function meteogram(ctx, w, h, hover, opts) {
     /*
      * Accumulation is a second measure, so it is direct-labelled at the wet
      * peaks instead of being given its own y-axis on this panel.
+     *
+     * A peak near 100% put its label in the caption row: on DECK at 390x844,
+     * 0.34" sat under "PRECIP PROBABILITY", whose halo is drawn after it and
+     * hid the number. The caption is measured first, and a label that would
+     * meet it goes under its line, where the halo gives it its own ground on
+     * the fill. Only when there is no room there either is it left to the
+     * readout's AMOUNT row.
      */
+    const CAPTION = 'precip probability';
     ctx.save();
-    ctx.font = MONO_SM; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.font = UI_LBL; ctx.letterSpacing = '1.4px';
+    const captionBox = { l: b.x + 2, t: b.y - 11, r: b.x + 2 + ctx.measureText(CAPTION.toUpperCase()).width, b: b.y - 2 };
+    ctx.restore();
+    ctx.save();
+    ctx.font = MONO_SM; ctx.textAlign = 'center';
     ctx.fillStyle = SERIES[0];
     let lastX = -999;
     const popAxisW = ctx.measureText('100%').width + 6;
@@ -197,14 +210,19 @@ export function meteogram(ctx, w, h, hover, opts) {
       if ((d.precip ?? 0) < 0.02) continue;
       if ((d.precip ?? 0) <= (visible[i - 1].precip ?? 0) || (d.precip ?? 0) < (visible[i + 1].precip ?? 0)) continue;
       const x = xOf(d.t);
-      const lw = ctx.measureText(`${d.precip.toFixed(2)}"`).width;
+      const text = `${d.precip.toFixed(2)}"`;
+      const m = ctx.measureText(text), lw = m.width, lh = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
       if (x - lastX < 46 || x - lw / 2 < padL + 4 || x + lw / 2 > padL + plotW - popAxisW) continue;
-      ctx.fillText(`${d.precip.toFixed(2)}"`, x, yOf(d.pop ?? 0) - 4);
+      const yLine = yOf(d.pop ?? 0);
+      const above = !boxesOverlap({ l: x - lw / 2, t: yLine - 4 - lh, r: x + lw / 2, b: yLine - 4 }, captionBox, 4);
+      if (!above && yLine + 4 + lh > b.y + b.h) continue;
+      ctx.textBaseline = above ? 'bottom' : 'top';
+      haloText(ctx, text, x, above ? yLine - 4 : yLine + 4);
       lastX = x;
     }
     ctx.restore();
 
-    tag(ctx, b.x + 2, b.y - 11, 'precip probability');
+    tag(ctx, b.x + 2, b.y - 11, CAPTION);
     drawn.push({ key: 'pop', box: b, yOf });
   }
 

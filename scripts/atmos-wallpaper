@@ -18,12 +18,15 @@
 # discarded and the desktop kept showing the very first render. Alternating two
 # paths defeats both, while keeping exactly two files on disk.
 #
-# Renders are skipped when nobody would see them: display off, session locked,
-# and - on battery or deep in the night, when the sky barely moves - whenever
-# the last render is under 4 minutes old. `--force` renders regardless, and
-# also makes the server refetch its live feeds so the numbers are current. For
-# testing, ATMOS_WALLPAPER_ON_BATTERY and ATMOS_WALLPAPER_NIGHT (0/1) override
-# the power and night checks.
+# Renders are skipped when nobody would see them: display off or session
+# locked. `--force` renders regardless, and also makes the server refetch its
+# live feeds so the numbers are current.
+#
+# There was also a throttle for battery and deep night, which skipped a run
+# when the last render was under 4 minutes old. The timer fires every 5
+# minutes and a render takes 4 to 16 s, so the last render was never that
+# young: 0 such skips in 1,806 runs over 7 days. It was removed rather than
+# retuned; to render less often, lengthen OnUnitActiveSec in the timer.
 set -euo pipefail
 
 # Borrow the graphical session's environment when run from outside it (an ssh
@@ -59,36 +62,6 @@ sys.exit(0 if m and not any(x.get("dpmsStatus", True) for x in m) else 1)' 2>/de
   fi
   if [ "$(omarchy-shell lock isLocked 2>/dev/null || true)" = "true" ]; then
     skip "session locked"
-  fi
-
-  # Minutes since the newest render; large when there is none yet.
-  AGE_MIN=99999
-  NEWEST="$(ls -t "${OUT_DIR}"/sky-*.png 2>/dev/null | head -1 || true)"
-  [ -n "${NEWEST}" ] && AGE_MIN=$(( ( $(date +%s) - $(stat -c %Y "${NEWEST}") ) / 60 ))
-
-  ON_BATTERY="${ATMOS_WALLPAPER_ON_BATTERY:-}"
-  if [ -z "${ON_BATTERY}" ]; then
-    ON_BATTERY=0
-    for ac in /sys/class/power_supply/*/online; do
-      [ -r "${ac}" ] || continue
-      [ "$(cat "${ac}")" = "0" ] && ON_BATTERY=1
-      break
-    done
-  fi
-
-  NIGHT="${ATMOS_WALLPAPER_NIGHT:-}"
-  if [ -z "${NIGHT}" ]; then
-    # Deep night: more than 90 minutes from either end of daylight.
-    NIGHT="$(curl -sf --max-time 5 "http://localhost:${PORT}/api/hud" | python3 -c 'import json,sys,time
-h=json.load(sys.stdin); now=time.time()*1000; m=90*60000
-rise, sset, nxt = h.get("sunrise"), h.get("sunset"), h.get("nextSunrise")
-night = bool(rise and sset and (now < rise - m or (now > sset + m and (not nxt or now < nxt - m))))
-print(1 if night else 0)' 2>/dev/null || echo 0)"
-  fi
-
-  if [ "${AGE_MIN}" -lt 4 ]; then
-    [ "${ON_BATTERY}" = 1 ] && skip "on battery, last render ${AGE_MIN} min ago"
-    [ "${NIGHT}" = 1 ] && skip "night, last render ${AGE_MIN} min ago"
   fi
 fi
 # Scratch on the SAME filesystem as the target, so the final mv is a real

@@ -107,3 +107,37 @@ test('/api/hud says which sources answered, so "could not check" is not "nothing
   assert.deepEqual(Object.keys(failed).filter((k) => k !== 'ok'),
     ['fetched', 'alert', 'rain', 'isDay', 'sunrise', 'sunset', 'nextSunrise', 'aqi']);
 });
+
+/* ------------------------------------------------- HUD rain, around a gap */
+
+// A clock for the sliced function: `Date.now()` is fixed, everything else is the real Date.
+const NOON = Date.parse('2026-10-09T12:02:00Z');
+class FixedDate extends Date { static now() { return NOON; } }
+const hudAtNoon = vm.runInNewContext(
+  SEVERITY_RANK[0] + '\n' + cut('function hudSummary(bundle) {') + '\nhudSummary', { Date: FixedDate, MIN: 60_000, HOUR: 3_600_000 });
+/** The HUD's rain for a series starting at 11:30 UTC, `step` minutes apart. */
+function hudRain(block, step, precipitation) {
+  const time = precipitation.map((_, i) => new Date(Date.parse('2026-10-09T11:30:00Z') + i * step * 60_000).toISOString().slice(0, 16));
+  const data = { utc_offset_seconds: 0, [block]: { time, precipitation } };
+  const { rain } = hudAtNoon(hudBundle({ forecast: { ok: true, data } }));
+  return rain && { raining: rain.raining, minutes: rain.minutes, heavy: rain.heavy };
+}
+
+test('/api/hud: a dry 15-minute slot between two wet ones is rain, not "rain starting soon"', () => {
+  // Slots at 11:30 11:45 12:00 12:15 12:30; it is 12:02, so 12:00 is the nearest.
+  // Open-Meteo's US 15-minute series has been seen with the slot on the hour
+  // at 0 in steady rain; read alone it said "dry now, rain in 13 minutes".
+  assert.deepEqual(hudRain('minutely_15', 15, [0.03, 0.03, 0, 0.09, 0.03]), { raining: true, minutes: 0, heavy: true });
+  assert.deepEqual(hudRain('minutely_15', 15, [0.03, 0.03, 0, 0.03, 0.03]), { raining: true, minutes: 0, heavy: false });
+  // An onset and an ending both have a dry neighbour, so they stay what they are.
+  assert.deepEqual(hudRain('minutely_15', 15, [0, 0, 0, 0.03, 0.03]), { raining: false, minutes: 13, heavy: false });
+  assert.equal(hudRain('minutely_15', 15, [0.03, 0.03, 0, 0, 0]), null);
+});
+
+test('/api/hud: in the hourly fallback a dry hour between two wet ones is a dry hour', () => {
+  // Hours at 11:30 12:30 13:30... are not what the API sends; use whole hours from 11:00.
+  const time = ['2026-10-09T11:00', '2026-10-09T12:00', '2026-10-09T13:00'];
+  const data = { utc_offset_seconds: 0, hourly: { time, precipitation: [0.03, 0, 0.03] } };
+  const { rain } = hudAtNoon(hudBundle({ forecast: { ok: true, data } }));
+  assert.deepEqual({ ...rain }, { raining: false, minutes: 58, heavy: false });
+});

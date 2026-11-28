@@ -372,6 +372,15 @@ const SEVERITY_RANK = { extreme: 4, severe: 3, moderate: 2, minor: 1 };
  * Rain thresholds match scripts/atmos-notify so the HUD and the notifications
  * never disagree: a slot is wet at >= 0.002, heavy above 0.08, and onsets are
  * only reported within the hour.
+ *
+ * So does the gap rule, which activity.js shares too: in the 15-minute series
+ * a dry slot between two wet ones counts as wet. Open-Meteo's US 15-minute
+ * precipitation has been seen with the slot on the hour at 0 through steady
+ * rain (Portland, Chicago, Buffalo, Boston, as late as 1.7 h before the fetch;
+ * not yet caught at the live slot). Read alone, that slot says "dry now, rain
+ * in 13 minutes" once an hour. An onset or an ending has a dry neighbour, so
+ * neither is moved. The hourly fallback is left alone: a dry hour between two
+ * wet ones is a dry hour.
  */
 function hudSummary(bundle) {
   const now = Date.now();
@@ -424,8 +433,11 @@ function hudSummary(bundle) {
         if (gap < bestGap) { bestGap = gap; idx = i; }
       }
       const amount = (i) => b.precipitation[i] || 0;
-      if (amount(idx) >= WET) {
-        out.rain = { raining: true, minutes: 0, heavy: amount(idx) > HEAVY };
+      // The slot's own amount, or for a gap the wetter of its two neighbours.
+      const gap = b === d.minutely_15 && amount(idx) < WET && amount(idx - 1) >= WET && amount(idx + 1) >= WET;
+      const nowAmount = gap ? Math.max(amount(idx - 1), amount(idx + 1)) : amount(idx);
+      if (nowAmount >= WET) {
+        out.rain = { raining: true, minutes: 0, heavy: nowAmount > HEAVY };
       } else {
         for (let i = idx; i < b.time.length; i++) {
           const dt = local(b.time[i]) - now;

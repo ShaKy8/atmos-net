@@ -297,17 +297,31 @@ function contextFor(store, t) {
 export function precipNowcast(store) {
   const now = Date.now();
   const horizon = now + 6 * 3600e3;
-  const series = (store.min15?.length ? store.min15 : store.hours)
-    .filter((d) => d.t >= now - 900e3 && d.t <= horizon);
+  const all = store.min15?.length ? store.min15 : store.hours;
+  const series = all.filter((d) => d.t >= now - 900e3 && d.t <= horizon);
   if (series.length < 2) return null;
 
   const WET = 0.002; // inches in one slot (15 minutes where that series exists), not in/hr — below this is a trace, not rain
-  const nowWet = (series[0].precip ?? 0) >= WET;
+  /*
+   * In the 15-minute series a dry slot between two wet ones counts as wet.
+   * Open-Meteo's US 15-minute precipitation has been seen with the slot on
+   * the hour at 0 through steady rain; read slot by slot, the line said "rain
+   * starting in 13 min" in the middle of it and "easing" at every hour after.
+   * It applies along the whole scan, and the neighbours come from the full
+   * series: the slot before the window is the one that matters at "now". An
+   * onset or an ending has a dry neighbour, so neither is moved. The hourly
+   * fallback is left alone. server.mjs (hudSummary) and scripts/atmos-notify
+   * apply the same rule.
+   */
+  const quarter = all === store.min15;
+  const first = all.indexOf(series[0]);
+  const amount = (i) => all[i]?.precip ?? 0;
+  const wet = (i) => amount(i) >= WET || (quarter && amount(i - 1) >= WET && amount(i + 1) >= WET);
+  const nowWet = wet(first);
 
   let change = null;
-  for (const d of series) {
-    const wet = (d.precip ?? 0) >= WET;
-    if (wet !== nowWet) { change = d; break; }
+  for (let i = first; i < first + series.length; i++) {
+    if (wet(i) !== nowWet) { change = all[i]; break; }
   }
 
   // Peak intensity in the window, for describing what's coming.

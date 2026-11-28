@@ -370,3 +370,34 @@ test("each day's timestamp reads back as the date the API gave it, across a cloc
   const c = harness(); await c.select(PORTLAND, 50);
   assert.equal(c.store.days[0].t, Date.parse('2026-10-09T00:00:00Z'));
 });
+
+/** Run the real precipNowcast at 12:02 UTC on a series that starts at 11:30. */
+async function nowcastAt1202(key, step, amounts) {
+  const { pathToFileURL } = require('node:url');
+  const { precipNowcast } = await import(pathToFileURL(path.join(root, frontend, 'js', 'activity.js')).href);
+  const start = Date.parse('2026-10-09T11:30:00Z'), now = Date.parse('2026-10-09T12:02:00Z');
+  const series = amounts.map((precip, i) => ({ t: start + i * step * 60_000, precip }));
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    const nc = precipNowcast({ min15: [], hours: [], [key]: series });
+    return nc && { raining: nc.raining, minutes: nc.minutes };
+  } finally { Date.now = realNow; }
+}
+
+test('nowcast: a dry 15-minute slot between two wet ones is rain, now and further along the scan', async () => {
+  const dry = (n) => new Array(n).fill(0);
+  // Slots from 11:30. Rain all morning with the slot on each hour at 0, ending after 13:45.
+  //            11:30 11:45 12:00 12:15 12:30 12:45 13:00 13:15 13:30 13:45 14:00...
+  const steady = [0.03, 0.03, 0, 0.03, 0.03, 0.03, 0, 0.03, 0.03, 0.03, ...dry(20)];
+  // Read slot by slot this said "rain starting in 13 min", then "easing" at every hour.
+  assert.deepEqual(await nowcastAt1202('min15', 15, steady), { raining: true, minutes: 118 });
+  // An onset and an ending both have a dry neighbour, so they stay what they are.
+  assert.deepEqual(await nowcastAt1202('min15', 15, [0, 0, 0, 0, 0.03, 0.03, ...dry(24)]), { raining: false, minutes: 28 });
+  assert.deepEqual(await nowcastAt1202('min15', 15, [0.03, 0.03, 0, ...dry(27)]), { raining: false, minutes: null });
+});
+
+test('nowcast: in the hourly fallback a dry hour between two wet ones is a dry hour', async () => {
+  // Hours from 11:30 here, so 12:30 is the first slot in the window: dry, between two wet hours.
+  assert.deepEqual(await nowcastAt1202('hours', 60, [0.03, 0, 0.03, 0, 0, 0, 0, 0]), { raining: false, minutes: 88 });
+});

@@ -85,7 +85,17 @@ if fc.get("ok"):
         WET = 0.002
         # Where are we now, and is it already raining?
         idx = min(range(len(times)), key=lambda i: abs(times[i] - now))
-        raining_now = (precip[idx] or 0) >= WET
+        # In the 15-minute series a dry slot between two wet ones counts as
+        # wet: Open-Meteo's US data has been seen with the slot on the hour at
+        # 0 through steady rain, and read alone it announced "Rain in 13 min"
+        # once an hour in the middle of it. An onset has a dry slot before it,
+        # so it is still announced. The hourly block is left alone. The same
+        # rule is in server.mjs (hudSummary) and activity.js.
+        def amount(i):
+            return (precip[i] or 0) if 0 <= i < len(precip) else 0
+        gap = (name == "minutely_15" and amount(idx - 1) >= WET
+               and amount(idx + 1) >= WET)
+        raining_now = amount(idx) >= WET or gap
         if not raining_now:
             for i in range(idx, len(times)):
                 if times[i] - now > 3600:       # only look one hour ahead

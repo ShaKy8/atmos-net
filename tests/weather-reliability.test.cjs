@@ -401,3 +401,56 @@ test('nowcast: in the hourly fallback a dry hour between two wet ones is a dry h
   // Hours from 11:30 here, so 12:30 is the first slot in the window: dry, between two wet hours.
   assert.deepEqual(await nowcastAt1202('hours', 60, [0.03, 0, 0.03, 0, 0, 0, 0, 0]), { raining: false, minutes: 88 });
 });
+
+/** The real search dialog, with the page around it stubbed. `geocode` is swapped per step. */
+function searchDialog() {
+  const main = read('main.js');
+  const start = main.indexOf('function openSearch() {'), end = main.indexOf('function openAlerts() {');
+  assert.ok(start >= 0 && end > start, 'extract the real search dialog');
+  const handlers = {}; let html = '', pending = null;
+  const q = { value: '', focus() {}, addEventListener: (type, fn) => { handlers[type] = fn; } };
+  const res = {
+    get innerHTML() { return html; }, set innerHTML(v) { html = v; },
+    addEventListener() {}, querySelector: () => ({ textContent: (html.match(/<h3>(.*?)<\/h3>/) || [])[1] }),
+  };
+  const api = { geocode: null };
+  const openSearch = vm.runInNewContext(main.slice(start, end) + '\nopenSearch', {
+    api, store: { favorites: [] }, navigator: {}, window: {}, Math,
+    openModal: (markup, onMount) => onMount({ querySelector: (sel) => ({ '#q': q, '#res': res, '#useloc': { remove() {} } })[sel] }),
+    closeModal() {}, pushSky() {}, escape2: (s) => String(s),
+    setTimeout: (fn) => { pending = fn(); return 1; }, clearTimeout() {},
+  });
+  openSearch();
+  return {
+    api, html: () => html,
+    type: async (text) => { q.value = text; handlers.input(); await pending; },
+    key: (key) => handlers.keydown({ key, preventDefault() {} }),
+  };
+}
+
+test('search says "search unavailable" when the lookup failed, and "no results" only when it answered with none', async () => {
+  const s = searchDialog();
+  assert.match(s.html(), /SAVED.*no results/s, 'no saved places yet');
+
+  s.api.geocode = async () => { throw new Error('/api/geocode -> 502'); };
+  await s.type('paris');
+  assert.match(s.html(), /search unavailable/); assert.doesNotMatch(s.html(), /no results/);
+  // The arrow keys repaint the list: the message has to survive that.
+  s.key('ArrowDown'); s.key('ArrowUp');
+  assert.match(s.html(), /search unavailable/); assert.doesNotMatch(s.html(), /no results/);
+
+  s.api.geocode = async () => ({ results: [{ name: 'Paris', admin1: 'Ile-de-France', country: 'FR', latitude: 48.86, longitude: 2.35 }] });
+  await s.type('pari');
+  assert.match(s.html(), /Paris/); assert.doesNotMatch(s.html(), /unavailable/);
+
+  s.api.geocode = async () => ({ results: [] });
+  await s.type('zzzz');
+  assert.match(s.html(), /no results/); assert.doesNotMatch(s.html(), /unavailable/);
+
+  // A failure does not outlive the query it belonged to.
+  s.api.geocode = async () => { throw new Error('offline'); };
+  await s.type('rome');
+  assert.match(s.html(), /search unavailable/);
+  await s.type('');
+  assert.match(s.html(), /SAVED.*no results/s); assert.doesNotMatch(s.html(), /unavailable/);
+});

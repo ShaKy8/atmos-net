@@ -299,6 +299,10 @@ function openSearch() {
     const q = card.querySelector('#q');
     const res = card.querySelector('#res');
     let items = [], sel = 0, timer = null;
+    // A lookup that failed is not a lookup that found nothing: the list said
+    // "no results" for both, so a dead server looked like a misspelt city.
+    // Held here, not passed to paint(), because the arrow keys repaint.
+    let failed = false;
 
     const renderFavs = () => {
       items = store.favorites.map((f) => ({ ...f, fav: true }));
@@ -307,7 +311,7 @@ function openSearch() {
 
     const paint = (title) => {
       if (!items.length) {
-        res.innerHTML = `<h3>${title}</h3><div class="nodata">no results</div>`;
+        res.innerHTML = `<h3>${title}</h3><div class="nodata">${failed ? 'search unavailable' : 'no results'}</div>`;
         return;
       }
       res.innerHTML = `<h3>${title}</h3>` + items.map((r, i) => `
@@ -344,6 +348,7 @@ function openSearch() {
 
     q.addEventListener('input', () => {
       clearTimeout(timer);
+      failed = false;
       const v = q.value.trim();
       if (!v) { renderFavs(); return; }
 
@@ -364,7 +369,7 @@ function openSearch() {
           items = r.results || [];
           sel = 0;
           paint('RESULTS');
-        } catch { items = []; paint('RESULTS'); }
+        } catch { items = []; failed = true; paint('RESULTS'); }
       }, 220);
     });
 

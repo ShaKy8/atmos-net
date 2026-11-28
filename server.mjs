@@ -116,6 +116,14 @@ const UPSTREAM_TIMEOUT_MS = 8000;
 const ARCHIVE_TIMEOUT_MS = 20000;
 const SLOW_MS = 5000;
 const AIR_TIMEOUT_MS = 4000;
+/**
+ * What /api/observations gets to walk outward through the nearest stations,
+ * in all. Each request used to carry its own 8 s, so a weather.gov that
+ * accepted connections and never answered cost five stations at 8 s each:
+ * 40 s for one panel. No walk in 14 days of the service log passed SLOW_MS,
+ * so one ordinary deadline is room enough.
+ */
+const STATION_WALK_MS = 8000;
 const AIR_FAILURE_MS = 60_000;
 
 /**
@@ -656,14 +664,15 @@ const routes = {
    * alert, rain starting or ongoing, day/night and sun times, AQI. The bundle
    * is ~1.7k fifteen-minute slots per series, which is too much for a QML
    * client to parse every few minutes; this reduces it server-side from the
-   * same cache. Defaults to home when lat/lon are omitted. `ok` says which
+   * same cache. Defaults to home when lat and lon are both omitted; if either
+   * is sent, both must be a real point (point(q)): this route once checked with
+   * Number() alone, so `?lat=&lon=` was read as 0,0 and `lat=500` passed, and
+   * the four upstreams were asked about a place nobody named. `ok` says which
    * of the three sources answered: a null field with its source down means
    * "could not check", not "none".
    */
   async '/api/hud'(q) {
-    const lat = q.has('lat') ? Number(q.get('lat')) : HOME.latitude;
-    const lon = q.has('lon') ? Number(q.get('lon')) : HOME.longitude;
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new HttpError(400, 'bad lat/lon');
+    const { lat, lon } = q.has('lat') || q.has('lon') ? point(q) : { lat: HOME.latitude, lon: HOME.longitude };
     return hudSummary(await bundleFor(lat, lon));
   },
 
@@ -801,13 +810,21 @@ const routes = {
     // Walk outward until a station actually reports a temperature. The nearest
     // one frequently returns null on /latest, so fall back to its recent list
     // before giving up on it.
+    //
+    // The whole walk shares one deadline (STATION_WALK_MS). Each request gets
+    // the time that is left, never 0: cachedJSON reads a timeout of 0 as "no
+    // limit". One hung request spends the budget, so later stations go
+    // untried, and that is reported below as a failure, not as "none".
+    const deadline = Date.now() + STATION_WALK_MS;
+    const left = () => Math.max(1, deadline - Date.now());
     for (const st of near) {
+      if (Date.now() >= deadline) break;
       const reading = await soft('obs', async () => {
         const latest = await cachedJSON(`obsl_${st.id}`, 5 * MIN,
-          `https://api.weather.gov/stations/${st.id}/observations/latest`);
+          `https://api.weather.gov/stations/${st.id}/observations/latest`, { timeout: left() });
         if (latest?.properties?.temperature?.value != null) return latest.properties;
         const recent = await cachedJSON(`obsr_${st.id}`, 5 * MIN,
-          `https://api.weather.gov/stations/${st.id}/observations?limit=3`);
+          `https://api.weather.gov/stations/${st.id}/observations?limit=3`, { timeout: left() });
         return (recent.features || [])
           .map((f) => f.properties)
           .find((pr) => pr?.temperature?.value != null) || null;
@@ -829,6 +846,12 @@ const routes = {
       memSet(key, out, 5 * MIN);
       return out;
     }
+    // Out of time is "could not check": a 502, so the page keeps the reading
+    // it has. A walk that ran out of stations instead still says "none", and
+    // that includes stations that failed at once (a 404, a 503) and were
+    // skipped, as before: about two a day in the service log, and throwing on
+    // each would blank the panel that often.
+    if (Date.now() >= deadline) throw new Error(`weather.gov stations did not answer within ${STATION_WALK_MS / 1000} s`);
     return { station: null, reason: 'no nearby station is reporting a temperature' };
   },
 

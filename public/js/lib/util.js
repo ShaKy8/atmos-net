@@ -11,20 +11,8 @@ export const escapeHtml = (s) => String(s ?? '').replace(/[<>&"']/g, (c) => HTML
 
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
-export const invLerp = (a, b, v) => (b === a ? 0 : (v - a) / (b - a));
 export const smoothstep = (t) => t * t * (3 - 2 * t);
 export const round = (v, p = 0) => (v == null || Number.isNaN(v) ? null : +v.toFixed(p));
-
-/** Linear interpolation across an array of samples at a fractional index. */
-export function sampleAt(arr, idx) {
-  if (!arr?.length) return null;
-  const i = clamp(idx, 0, arr.length - 1);
-  const lo = Math.floor(i), hi = Math.min(arr.length - 1, lo + 1);
-  const a = arr[lo], b = arr[hi];
-  if (a == null) return b ?? null;
-  if (b == null) return a;
-  return lerp(a, b, i - lo);
-}
 
 export const fmt = {
   temp: (v) => (v == null ? '--' : `${Math.round(v)}°`),
@@ -203,19 +191,6 @@ export function dewpointComfort(dpF) {
   if (dpF < 70) return { name: 'OPPRESSIVE', color: '#f59a5b', note: 'sweat does not evaporate' };
   if (dpF < 75) return { name: 'MISERABLE', color: '#f47171', note: 'dangerous for exertion' };
   return { name: 'LETHAL', color: '#ef5a6a', note: 'limit outdoor exposure' };
-}
-
-/** CAPE + lifted index -> thunderstorm potential. */
-export function convectiveRisk(cape, li) {
-  if (cape == null) return { name: 'NO DATA', color: '#8d9aab', score: 0 };
-  let s = clamp(cape / 3000, 0, 1) * 0.7;
-  if (li != null) s += clamp(-li / 8, 0, 1) * 0.3;
-  const score = clamp(s, 0, 1);
-  if (cape < 300) return { name: 'STABLE', color: '#6bb3bd', score };
-  if (cape < 1000) return { name: 'MARGINAL', color: '#3fd0d8', score };
-  if (cape < 2500) return { name: 'MODERATE', color: '#ecd46a', score };
-  if (cape < 4000) return { name: 'STRONG', color: '#f59a5b', score };
-  return { name: 'EXTREME', color: '#ef5a6a', score };
 }
 
 /** NWS alert severity -> console color. */

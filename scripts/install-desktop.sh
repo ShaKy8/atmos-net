@@ -11,7 +11,15 @@
 set -euo pipefail
 
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NODE="$(command -v node)"
+# A stable path when there is one. Under a version manager `command -v node`
+# names one version's folder (.../installs/node/26.8.1/bin/node), and the
+# service stops the day that version is pruned: it was still pinned to 26.8.1
+# when the shell had moved on to 26.12. The system node is taken only when it
+# meets the Node 20 floor; otherwise whatever is first on PATH, as before.
+NODE=/usr/bin/node
+if ! { [ -x "${NODE}" ] && "${NODE}" -e 'process.exit(process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/dev/null; }; then
+  NODE="$(command -v node || true)"
+fi
 UNITS="${HOME}/.config/systemd/user"
 BINDINGS="${HOME}/.config/hypr/bindings.lua"
 STAMP="$(date +%s)"

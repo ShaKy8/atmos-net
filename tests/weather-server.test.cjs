@@ -141,3 +141,85 @@ test('/api/hud: in the hourly fallback a dry hour between two wet ones is a dry 
   const { rain } = hudAtNoon(hudBundle({ forecast: { ok: true, data } }));
   assert.deepEqual({ ...rain }, { raining: false, minutes: 58, heavy: false });
 });
+
+/* ------------------------------------------------------ routes, cut whole */
+
+/** One route method of the `routes` object, from its first line to its closing brace. */
+function cutRoute(name) {
+  const head = `  async '${name}'(q) {`;
+  const start = source.indexOf(head);
+  const end = source.indexOf('\n  },\n', start);
+  assert.ok(start >= 0 && end > start, `extract the ${name} route from server.mjs`);
+  return `({\n${source.slice(start, end + 4)}\n})['${name}']`;
+}
+const VALIDATION = cut('class HttpError extends Error {') + cut('function point(q) {');
+const query = (s) => new URLSearchParams(s);
+
+test('/api/hud: no coordinates means home, and anything else must be a real point', async () => {
+  const asked = [];
+  const hud = vm.runInNewContext(VALIDATION + cutRoute('/api/hud'), {
+    HOME: { latitude: 10, longitude: 20 }, Number,
+    bundleFor: async (lat, lon) => { asked.push([lat, lon]); return { lat, lon }; },
+    hudSummary: (bundle) => bundle,
+  });
+  await hud(query(''));
+  await hud(query('lat=-33.5&lon=151.25'));
+  assert.deepEqual(asked, [[10, 20], [-33.5, 151.25]]);
+
+  // A blank value used to be read as 0, and 500 passed for a latitude: both
+  // went to the four upstreams as a place nobody named.
+  for (const bad of ['lat=&lon=', 'lat=500&lon=1', 'lat=1&lon=181', 'lat=abc&lon=1', 'lat=5', 'lon=5']) {
+    await assert.rejects(hud(query(bad)), (err) => err.status === 400, `${bad} should be a 400`);
+  }
+  assert.equal(asked.length, 2, 'a refused request never reaches the upstreams');
+});
+
+/* ---------------------------------------------------- the station walk */
+
+// Made-up stations, nearest first, around a made-up point.
+const STATIONS = { features: ['KAAA', 'KBBB', 'KCCC', 'KDDD', 'KEEE'].map((id, i) => ({
+  properties: { stationIdentifier: id, name: `Station ${id}` }, geometry: { coordinates: [-100 + 0.1 * (i + 1), 40] },
+})) };
+const WALK_MS = Number((source.match(/^const STATION_WALK_MS = (\d+);$/m) || [])[1] || 8000);
+
+/** The real route with a clock the stubbed upstream advances. `answer(key, timeout)` returns a body, or throws to hang. */
+function observations(answer) {
+  const clock = { now: 1_000_000, timeouts: [] };
+  const route = vm.runInNewContext(
+    VALIDATION + cut('async function soft(label, fn) {') + cut('function haversineMi(lat1, lon1, lat2, lon2) {')
+    + source.match(/^const cToF = .*;$/m)[0] + '\n' + cutRoute('/api/observations'), {
+      Date: { now: () => clock.now }, Math, Number, console: { warn() {} },
+      MIN: 60_000, DAY: 86_400_000, STATION_WALK_MS: WALK_MS, UPSTREAM_TIMEOUT_MS: 8000,
+      memGet: () => null, memSet() {},
+      cachedJSON: async (key, ttl, url, opts = {}) => {
+        if (key.startsWith('stn_')) return STATIONS;
+        clock.timeouts.push(opts.timeout);
+        return answer(key, opts.timeout ?? 8000, clock);
+      },
+    });
+  return { clock, run: () => route(query('lat=40&lon=-100')) };
+}
+const reading = (tempC) => ({ properties: { timestamp: '2026-10-09T12:00:00+00:00', temperature: { value: tempC } } });
+const silent = (key) => (key.startsWith('obsl_') ? { properties: { temperature: { value: null } } } : { features: [] });
+
+test('/api/observations: a hung weather.gov costs one deadline, and is a failure, not "no station"', async () => {
+  // Each request waits out whatever timeout it was given, then fails.
+  const hung = observations((key, timeout, clock) => { clock.now += timeout; throw new Error('The operation was aborted due to timeout'); });
+  await assert.rejects(hung.run(), /did not answer/, 'out of time is "could not check"');
+  assert.ok(hung.clock.now - 1_000_000 <= WALK_MS, `the walk took ${hung.clock.now - 1_000_000} ms of a ${WALK_MS} ms budget (five stations at 8 s each took 40 s)`);
+  assert.ok(hung.clock.timeouts.length >= 1 && hung.clock.timeouts.every((t) => t > 0), `every request gets a real time limit: ${hung.clock.timeouts}`);
+});
+
+test('/api/observations: the walk still reaches the first station that reports, and "none reporting" is still an answer', async () => {
+  const third = observations((key, timeout, clock) => { clock.now += 300; return key === 'obsl_KCCC' ? reading(20) : silent(key); });
+  const out = await third.run();
+  assert.equal(out.station, 'KCCC'); assert.equal(out.tempF, 68); assert.equal(out.name, 'Station KCCC');
+
+  const quiet = observations((key, timeout, clock) => { clock.now += 300; return silent(key); });
+  assert.deepEqual({ ...(await quiet.run()) }, { station: null, reason: 'no nearby station is reporting a temperature' });
+
+  // As it stands: a station that fails at once (a 404, a 503) is skipped, so five of
+  // them also read "none". Only running out of time is reported as a failure.
+  const refused = observations((key, timeout, clock) => { clock.now += 50; throw new Error('503 Service Unavailable'); });
+  assert.deepEqual({ ...(await refused.run()) }, { station: null, reason: 'no nearby station is reporting a temperature' });
+});

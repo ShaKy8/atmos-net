@@ -179,11 +179,6 @@ export function moonIllumination(date) {
   };
 }
 
-export const MOON_PHASES = [
-  'New Moon', 'Waxing Crescent', 'First Quarter', 'Waxing Gibbous',
-  'Full Moon', 'Waning Gibbous', 'Last Quarter', 'Waning Crescent',
-];
-
 export function moonPhaseName(phase) {
   // Snap to the exact phases within a narrow window, otherwise use the octant.
   const p = ((phase % 1) + 1) % 1;

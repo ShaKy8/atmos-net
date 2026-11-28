@@ -329,7 +329,7 @@ export function createRadar(root) {
     $('r-cover').innerHTML = `
       <dl style="margin:0">
         ${kv('Now', f?.wx.label ?? '--')}
-        ${kv('Rate', f?.precip != null ? `${f.precip.toFixed(3)} in/hr` : '--')}
+        ${kv('Rate', f?.precipHr != null ? `${f.precipHr.toFixed(3)} in/hr` : '--')}
         ${kv('Next 6h total', `${total.toFixed(2)} in`)}
         ${kv('Peak chance 6h', `${Math.round(maxPop)}%`)}
         ${kv('Cloud cover', f?.cloud != null ? `${Math.round(f.cloud)}%` : '--')}

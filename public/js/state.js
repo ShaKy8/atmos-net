@@ -357,8 +357,28 @@ class Store {
       normalizeLengths(this.hours, f.hourly_units, HOURLY_MAP);
       normalizeLengths(this.min15, f.minutely_15_units, MIN15_MAP);
 
+      /*
+       * A day's `t` must read back, in the location's zone, as the date the
+       * API gave it: every day label and dayFor() format `t` to find the day.
+       * Open-Meteo applies ONE offset, the one in force when it answers, to
+       * every date in the reply, so midnight at that offset is 23:00 the
+       * evening before on the far side of a clock change. The single offset
+       * was measured (October dates fetched in November came back at the
+       * November offset); what follows from it was worked out with the
+       * formatter, not seen on screen: fetched in late October, every day
+       * after the change reads a day early (two columns labelled SUN), and on
+       * the day the clocks go forward today's record is not found at all.
+       * Such a day is moved the hour to its real midnight. Only when the hour
+       * repairs it: an offset that does not belong to the zone is not a clock
+       * change.
+       */
+      const realMidnight = (d) => {
+        const date = f.daily.time[d.i];
+        return this.fmt.isoDate(d.t) !== date && this.fmt.isoDate(d.t + HOUR) === date ? d.t + HOUR : d.t;
+      };
       this.days = zip(f.daily, off, DAILY_MAP).map((d) => ({
         ...d,
+        t: realMidnight(d),
         sunrise: d.sunriseS ? Date.parse(utcIso(d.sunriseS)) - off * 1000 : null,
         sunset: d.sunsetS ? Date.parse(utcIso(d.sunsetS)) - off * 1000 : null,
       }));
@@ -471,11 +491,20 @@ class Store {
   frame(t = this.cursor) {
     const h = sampleSeries(this.hours, t);
     if (!h) return null;
-    const f = { ...h, t };
+    /*
+     * `precip` is the amount that fell in one slot and `precipHr` is the rate
+     * to print. Open-Meteo's 15-minute precipitation is a quarter-hour amount
+     * (four slots add up to the hour), so it is a quarter of the hourly rate:
+     * printed as it came, 0.043 read "0.043 in/hr" in an hour that totalled
+     * 0.106. `precip` stays per slot because the sky, the audio and the wet
+     * and heavy thresholds are all tuned on it.
+     */
+    const f = { ...h, t, precipHr: h.precip };
 
     const m = sampleSeries(this.min15, t);
     if (m && Math.abs(m.t - t) < 30 * 60_000 && m.precip != null) {
       f.precip = m.precip;
+      f.precipHr = m.precip * 4;
       f.code = m.code ?? f.code;
       if (m.cape != null) f.cape = m.cape;
       if (m.vis != null) f.vis = m.vis;
@@ -525,7 +554,7 @@ class Store {
     const precipRate = f.precip ?? 0;
 
     // Blend the code's nominal intensity with the actual rate, so a "rain"
-    // code with 0.001 in/hr doesn't produce a downpour.
+    // code with 0.001 in in the slot doesn't produce a downpour.
     const rateAmt = clamp(precipRate / 0.12, 0, 1);
     const precip = (kind === 'rain' || kind === 'snow' || kind === 'storm')
       ? clamp(Math.max(f.wx.intensity * 0.55, rateAmt), 0, 1) : rateAmt * 0.6;

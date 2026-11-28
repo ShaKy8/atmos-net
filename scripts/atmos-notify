@@ -99,10 +99,16 @@ if fc.get("ok"):
                     if key not in state:
                         amount = precip[i]
                         heavy = "Heavy rain" if amount > 0.08 else "Rain"
+                        # A 15-minute slot holds a quarter-hour amount, so the
+                        # hourly rate is four times it; printed as it came, the
+                        # rate read four times too low. The hourly block is
+                        # already per hour. `heavy` stays on the slot amount,
+                        # like its twins in server.mjs and activity.js.
+                        per_hour = amount * 4 if name == "minutely_15" else amount
                         notify(f"☔  {heavy} in {mins} min",
                                f"Starting around "
                                + time.strftime("%H:%M", time.localtime(times[i]))
-                               + f" · {amount:.2f} in/hr",
+                               + f" · {per_hour:.2f} in/hr",
                                icon="weather-showers")
                         state[key] = now
                     break

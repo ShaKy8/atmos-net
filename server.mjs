@@ -1133,6 +1133,11 @@ async function spaceWeather() {
  * (the "normal"), record high/low with the year they occurred, and mean
  * precipitation. Uses a +/-3 day window so a single freak day doesn't make
  * the normals jagged.
+ *
+ * The records do NOT use the window: a record belongs to its date. Taken
+ * from the window, 313 of the 366 days in one 33-year archive showed a record
+ * high set on another date, the worst of them 21 degrees above the highest
+ * that date had ever reached.
  */
 function reduceClimate(raw) {
   const d = raw?.daily;
@@ -1154,11 +1159,15 @@ function reduceClimate(raw) {
     return out;
   };
 
-  const doy = buckets.map((_, i) => {
+  const doy = buckets.map((own, i) => {
     const hi = win(i, 'hi'), lo = win(i, 'lo'), pr = win(i, 'pr');
     if (!hi.length) return null;
-    const maxHi = hi.reduce((a, b) => (b[0] > a[0] ? b : a));
-    const minLo = lo.length ? lo.reduce((a, b) => (b[0] < a[0] ? b : a)) : [null, null];
+    // A date with no reading of its own (February 29 in a short archive) falls
+    // back to the window rather than to null: `tmax >= null` is true, so a
+    // null record would read as beaten by every forecast.
+    const dayHi = own.hi.length ? own.hi : hi, dayLo = own.lo.length ? own.lo : lo;
+    const maxHi = dayHi.reduce((a, b) => (b[0] > a[0] ? b : a));
+    const minLo = dayLo.length ? dayLo.reduce((a, b) => (b[0] < a[0] ? b : a)) : [null, null];
     return {
       normalHigh: +(hi.reduce((s, v) => s + v[0], 0) / hi.length).toFixed(1),
       normalLow: lo.length ? +(lo.reduce((s, v) => s + v[0], 0) / lo.length).toFixed(1) : null,

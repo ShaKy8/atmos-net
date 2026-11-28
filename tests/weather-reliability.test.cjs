@@ -310,3 +310,63 @@ test('setLocation resolves on the bundle alone; the five side feeds never hold t
   h.settleSides(0, 50); await flush();
   assert.equal(h.store.radar.label, 50); assert.equal(events.length, 1, 'one final data notification once they land');
 });
+
+/** Load one forecast into a harness store, with the other three sources down. */
+async function loadForecast(h, loc, data) {
+  const pending = h.store.setLocation(loc);
+  h.calls.bundle.at(-1).resolve({ forecast: { ok: true, data }, air: { ok: false }, alerts: { ok: true, data: { features: [] } }, space: { ok: false } });
+  await flush(); h.settleSides(h.calls.radar.length - 1, 0); await pending;
+}
+
+test('rain rate is per hour: a 15-minute amount is multiplied by four, an hourly one is not, and RADAR prints it', async () => {
+  // Open-Meteo's 15-minute precipitation is the amount that fell in the slot:
+  // four slots add up to the hour. Printed as it came, 0.03 read "0.030 in/hr"
+  // on a night when the hour's total was 0.10.
+  const hourly = { time: TIMES, precipitation: [0.1, 0.1] };
+  const quarter = { time: ['2026-10-09T00:00', '2026-10-09T00:15', '2026-10-09T00:30', '2026-10-09T00:45', '2026-10-09T01:00'], precipitation: [0.02, 0.03, 0.03, 0.02, 0.02] };
+  const t = Date.parse('2026-10-09T00:15:00Z');
+
+  const fine = harness();
+  await loadForecast(fine, { ...PORTLAND, timezone: 'UTC' }, { timezone: 'UTC', utc_offset_seconds: 0, hourly, minutely_15: quarter });
+  const f = fine.store.frame(t);
+  assert.equal(f.precip, 0.03, 'the amount stays per slot: the sky, the audio and the wet thresholds are tuned on it');
+  assert.ok(Math.abs(f.precipHr - 0.12) < 1e-9, `0.03 in a quarter hour is 0.12 in/hr, got ${f.precipHr}`);
+
+  const coarse = harness();
+  await loadForecast(coarse, { ...PORTLAND, timezone: 'UTC' }, { timezone: 'UTC', utc_offset_seconds: 0, hourly });
+  const g = coarse.store.frame(t);
+  assert.equal(g.precip, 0.1); assert.equal(g.precipHr, 0.1, 'an hourly amount is already a rate per hour');
+
+  const r = radarSidebar();
+  Object.assign(r.frame, { precip: 0.03, precipHr: 0.12 });
+  r.render();
+  assert.match(r.element('r-cover').innerHTML, /Rate=0\.120 in\/hr/);
+});
+
+test("each day's timestamp reads back as the date the API gave it, across a clock change", async () => {
+  // Open-Meteo applies ONE offset, the one in force when it answers, to every
+  // date in the reply. Midnight at that offset is 23:00 the evening before on
+  // the far side of a clock change, so the day was labelled a day early.
+  const days = (time) => ({ timezone: 'America/Los_Angeles', utc_offset_seconds: -25200,
+    hourly: { time: [`${time[0]}T00:00`, `${time[0]}T01:00`], temperature_2m: [50, 50] },
+    daily: { time, temperature_2m_max: time.map((_, i) => i) } });
+  // Spread first: the store's arrays belong to the VM, and deepEqual compares prototypes.
+  const labels = (store) => [...store.days].map((d) => store.fmt.isoDate(d.t));
+
+  // Fetched in late October (PDT): the clocks go back on November 1.
+  const fall = ['2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04'];
+  const a = harness(); await loadForecast(a, PORTLAND, days(fall));
+  assert.deepEqual(labels(a.store), fall);
+  assert.equal(a.store.dayFor(Date.parse('2026-11-03T20:00:00Z')).tmax, 3, 'noon on November 3 finds November 3');
+
+  // Fetched on March 14 after the clocks went forward (PDT): the past days were PST.
+  const spring = ['2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15'];
+  const b = harness(); await loadForecast(b, PORTLAND, days(spring));
+  assert.deepEqual(labels(b.store), spring);
+  assert.equal(b.store.dayFor(Date.parse('2027-03-14T20:00:00Z')).tmax, 2, 'noon on the day of the change finds that day');
+
+  // An offset that simply does not belong to the zone is not a clock change:
+  // an hour cannot repair it, so the timestamp is left as it was computed.
+  const c = harness(); await c.select(PORTLAND, 50);
+  assert.equal(c.store.days[0].t, Date.parse('2026-10-09T00:00:00Z'));
+});

@@ -301,7 +301,7 @@ export function precipNowcast(store) {
     .filter((d) => d.t >= now - 900e3 && d.t <= horizon);
   if (series.length < 2) return null;
 
-  const WET = 0.002; // in/hr — below this is a trace, not rain
+  const WET = 0.002; // inches in one slot (15 minutes where that series exists), not in/hr — below this is a trace, not rain
   const nowWet = (series[0].precip ?? 0) >= WET;
 
   let change = null;

@@ -33,7 +33,7 @@ What the code optimises for. Use these to decide anything this file does not cov
 ## Map
 
 ```
-server.mjs               routes, cache, upstream URLs, static host (tests cover hostAllowed, hudSummary and reduceClimate: verify the rest with curl)
+server.mjs               routes, cache, upstream URLs, static host (tests cover hostAllowed, hudSummary, reduceClimate and the routes mistake 23 lists: verify the rest with curl)
 atcf.mjs                 pure parser for NHC ATCF b-deck / a-deck files
 public/
   index.html             app shell: top bar, six view sections, scrubber, modal, boot log
@@ -203,7 +203,7 @@ Each of these looks reasonable and is wrong in this repo.
 
 1. **Diff.** It contains only what was asked, no stray formatting, and the comments beside changed code are still true.
 2. **Tests.** `node --test tests/*.test.cjs` passes. If a test changed, the reason is in your report.
-3. **Server change.** You started this checkout on a spare port, called the route with a good request, a missing parameter and a garbage one (expect 400, not 502 and not a hang), and read the log for `[api]`, `[soft]`, `[slow]` and `[unhandled]`.
+3. **Server change.** You started this checkout on a spare port, called the route with a good request, a missing parameter and a garbage one (expect 400, not 502 and not a hang), and read the log for `[api]`, `[soft]`, `[slow]`, `[host]` and `[unhandled]`.
 4. **Frontend change.** You loaded the changed view from this checkout's server at about 1600×1000 and at 390×844 (and at 320 wide if layout or labels changed). No console errors, no clipped or overlapping text.
 5. **Cursor.** You dragged the scrubber and pressed `N`: the change follows the cursor and returns to live.
 6. **Empty and failing states.** With no data, with null fields and with its source down, the panel still says something true and the rest of the page still works.

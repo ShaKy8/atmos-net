@@ -129,6 +129,34 @@ function normalizeLengths(rows, units, map) {
   }
 }
 
+/** Below this a slot is dry: the 0.002 of activity.js, hudSummary and scripts/atmos-notify. */
+const WET = 0.002;
+
+/**
+ * Give every 15-minute record `precipFilled`: its own amount, or for a dry
+ * slot between two wet ones the mean of the two, a straight line across it.
+ *
+ * Open-Meteo's US 15-minute precipitation has been seen with the slot on the
+ * hour at 0 through steady rain. frame() blends from slot to slot, so the
+ * rate on RADAR, the rain in the sky and the audio all fell to nothing there
+ * and came back, once an hour. The test is the one the nowcast, the HUD and
+ * the notifier use (15-minute series only, both neighbours wet, not keyed on
+ * the clock), so an onset or an ending is not moved and a null stays null.
+ *
+ * It is a rate to draw, not rain put back: the hour's total is already whole
+ * in its other three slots (measured: 0.024, 0.02, 0.02 and 0 in an hour of
+ * 0.063). So with the gap drawn across, the four slots of such an hour add
+ * up to more than the hour did: 24%, 34% and 45% more in three measured
+ * hours. `precip` is left as the API sent it, and nothing that adds amounts
+ * may read `precipFilled`.
+ */
+function bridgeGaps(rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const p = rows[i].precip, before = rows[i - 1]?.precip, after = rows[i + 1]?.precip;
+    rows[i].precipFilled = p != null && p < WET && before >= WET && after >= WET ? (before + after) / 2 : p;
+  }
+}
+
 /** Fields that should snap to the nearest sample instead of blending. */
 const DISCRETE = new Set(['code', 'isDay', 'i']);
 
@@ -356,6 +384,7 @@ class Store {
        */
       normalizeLengths(this.hours, f.hourly_units, HOURLY_MAP);
       normalizeLengths(this.min15, f.minutely_15_units, MIN15_MAP);
+      bridgeGaps(this.min15);
 
       /*
        * A day's `t` must read back, in the location's zone, as the date the
@@ -492,8 +521,9 @@ class Store {
     const h = sampleSeries(this.hours, t);
     if (!h) return null;
     /*
-     * `precip` is the amount that fell in one slot and `precipHr` is the rate
-     * to print. Open-Meteo's 15-minute precipitation is a quarter-hour amount
+     * `precip` is the amount for one slot (drawn across a gap: see bridgeGaps,
+     * so do not add frames up) and `precipHr` is the rate to print.
+     * Open-Meteo's 15-minute precipitation is a quarter-hour amount
      * (four slots add up to the hour), so it is a quarter of the hourly rate:
      * printed as it came, 0.043 read "0.043 in/hr" in an hour that totalled
      * 0.106. `precip` stays per slot because the sky, the audio and the wet
@@ -503,8 +533,9 @@ class Store {
 
     const m = sampleSeries(this.min15, t);
     if (m && Math.abs(m.t - t) < 30 * 60_000 && m.precip != null) {
-      f.precip = m.precip;
-      f.precipHr = m.precip * 4;
+      // The bridged amount (bridgeGaps): the same as `precip` except across a gap.
+      f.precip = m.precipFilled;
+      f.precipHr = m.precipFilled * 4;
       f.code = m.code ?? f.code;
       if (m.cape != null) f.cape = m.cape;
       if (m.vis != null) f.vis = m.vis;

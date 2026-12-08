@@ -124,6 +124,13 @@ const AIR_TIMEOUT_MS = 4000;
  * so one ordinary deadline is room enough.
  */
 const STATION_WALK_MS = 8000;
+/**
+ * The longest /api/geocode query that is sent on. The memory cache keys on
+ * the query text, so nothing bounded how long a key a caller could mint; the
+ * longest place names run to about 85 letters. It bounds the size of a key,
+ * not how many there are: 200 different lookups still turn the cache over.
+ */
+const GEOCODE_MAX = 100;
 const AIR_FAILURE_MS = 60_000;
 
 /**
@@ -283,9 +290,13 @@ const CURRENT = [
   'surface_pressure', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
 ].join(',');
 
-// 15-minute resolution is only published where HRRR / ICON-D2 reach, which
-// covers North America and central Europe. Elsewhere these arrays come back
-// null-filled and the nowcast falls back to hourly interpolation.
+// 15-minute resolution is only modelled where HRRR / ICON-D2 reach, which
+// covers North America and central Europe. Elsewhere the arrays still come
+// back full. Measured at Sydney on 28 November 2026: none of these six fields
+// had a null in 1,728 slots, and precipitation came as four equal slots to
+// the hour. (This comment used to say "null-filled".) So the hourly fallback
+// in the nowcast, the HUD and the notifier is for a reply that has no
+// 15-minute block to read.
 const MIN15 = ['precipitation', 'weather_code', 'cape', 'visibility', 'wind_gusts_10m', 'is_day'].join(',');
 
 const AQ_VARS = [
@@ -698,7 +709,10 @@ const routes = {
 
   async '/api/geocode'(q) {
     const name = (q.get('q') || '').trim();
-    if (name.length < 2) return { results: [] };
+    // Too short to search, or longer than any place name: "none" either way,
+    // answered here. Not a 400: the page shows any rejection as "search
+    // unavailable", and that would be false.
+    if (name.length < 2 || name.length > GEOCODE_MAX) return { results: [] };
     return cachedJSON(`gc_${name.toLowerCase()}`, DAY,
       om('geocoding-api.open-meteo.com/v1/search', { name, count: 8, language: 'en', format: 'json' }));
   },
@@ -1046,7 +1060,10 @@ const routes = {
 
   async '/api/aircraft'(q) {
     const { lat, lon } = point(q);
-    const nm = Math.max(5, Math.min(120, Number(q.get('dist')) || 40));
+    // A whole number, because it goes into the cache key: `dist=40.0001`,
+    // `40.0002`... each made its own key and its own pair of requests to the
+    // volunteer feeds, past the ten-second cache that exists to spare them.
+    const nm = Math.round(Math.max(5, Math.min(120, Number(q.get('dist')) || 40)));
     const key = `ac_${lat.toFixed(1)}_${lon.toFixed(1)}_${nm}`;
     const hit = memGet(key);
     if (hit) return hit;

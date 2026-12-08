@@ -223,3 +223,41 @@ test('/api/observations: the walk still reaches the first station that reports, 
   const refused = observations((key, timeout, clock) => { clock.now += 50; throw new Error('503 Service Unavailable'); });
   assert.deepEqual({ ...(await refused.run()) }, { station: null, reason: 'no nearby station is reporting a temperature' });
 });
+
+/* --------------------------------------- cache keys built from the caller */
+
+test('/api/aircraft: the radius is a whole number, so a fraction cannot mint a new cache key', async () => {
+  const mem = new Map(), asked = [];
+  const aircraft = vm.runInNewContext(VALIDATION + cut('async function soft(label, fn) {') + cutRoute('/api/aircraft'), {
+    Date, console: { warn() {} }, FEED_TIMEOUT_MS: 4000,
+    memGet: (key) => mem.get(key) ?? null, memSet: (key, data) => { mem.set(key, data); },
+    cachedJSON: async (key, ttl, url) => { asked.push(url); return { ac: [] }; },
+  });
+  const radius = async (dist) => (await aircraft(query(`lat=40&lon=-100${dist == null ? '' : `&dist=${dist}`}`))).radiusNm;
+
+  // 39.8 and 40.2 once made two keys and two pairs of requests to the volunteer feeds.
+  assert.equal(await radius('40.2'), 40); assert.equal(await radius('39.8'), 40); assert.equal(await radius('40'), 40);
+  assert.equal(asked.length, 2, `one pair of feed requests for one radius, got ${asked.length}`);
+  assert.ok(asked.every((url) => url.endsWith('/dist/40')), asked.join(' '));
+
+  // Only the fraction changes: the limits and the default are what they were.
+  assert.equal(await radius('0.4'), 5); assert.equal(await radius('4.6'), 5); assert.equal(await radius('59.6'), 60);
+  assert.equal(await radius('1000'), 120); assert.equal(await radius('abc'), 40); assert.equal(await radius(null), 40);
+});
+
+test('/api/geocode: a query longer than any place name is answered "none" here, and never sent on', async () => {
+  const asked = [];
+  const max = Number((source.match(/^const GEOCODE_MAX = (\d+);$/m) || [])[1] || 100);
+  const geocode = vm.runInNewContext(cutRoute('/api/geocode'), {
+    DAY: 86_400_000, GEOCODE_MAX: max,
+    om: (host, params) => `${host}?name=${params.name}`,
+    cachedJSON: async (key, ttl, url) => { asked.push({ key, url }); return { results: [{ name: 'somewhere' }] }; },
+  });
+  const count = async (text) => (await geocode(query(`q=${encodeURIComponent(text)}`))).results.length;
+
+  assert.equal(await count('a'), 0); assert.equal(await count('  Paris '), 1); assert.equal(await count('x'.repeat(max)), 1);
+  assert.deepEqual(asked.map((a) => a.key), ['gc_paris', `gc_${'x'.repeat(max)}`]);
+  // One past the cap: no key is minted from it and nothing reaches the geocoder.
+  assert.equal(await count('x'.repeat(max + 1)), 0); assert.equal(await count('x'.repeat(5000)), 0);
+  assert.equal(asked.length, 2);
+});

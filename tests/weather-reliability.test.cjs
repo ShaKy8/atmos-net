@@ -454,3 +454,31 @@ test('search says "search unavailable" when the lookup failed, and "no results" 
   await s.type('');
   assert.match(s.html(), /SAVED.*no results/s); assert.doesNotMatch(s.html(), /unavailable/);
 });
+
+test('frame() reads a straight line across a dry 15-minute slot between two wet ones, and keeps the amount the API sent', async () => {
+  const at = (hm) => Date.parse(`2026-10-09T${hm}:00Z`);
+  const hourly = (precipitation) => ({ time: ['2026-10-09T11:00', '2026-10-09T12:00', '2026-10-09T13:00'], precipitation });
+  // Slots at 11:30 11:45 12:00 12:15 12:30.
+  const quarter = (precipitation) => ({ time: ['11:30', '11:45', '12:00', '12:15', '12:30'].map((hm) => `2026-10-09T${hm}`), precipitation });
+  const frames = async (data) => {
+    const h = harness(); await loadForecast(h, { ...PORTLAND, timezone: 'UTC' }, { timezone: 'UTC', utc_offset_seconds: 0, ...data });
+    return h.store;
+  };
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+
+  // Open-Meteo's US series has been seen with the slot on the hour at 0 in steady rain:
+  // the rate, the sky's rain and the audio all fell to nothing there once an hour.
+  const gap = await frames({ hourly: hourly([0.1, 0.1, 0.1]), minutely_15: quarter([0.03, 0.03, 0, 0.05, 0.05]) });
+  assert.ok(near(gap.frame(at('12:00')).precip, 0.04), `halfway between 0.03 and 0.05, got ${gap.frame(at('12:00')).precip}`);
+  assert.ok(near(gap.frame(at('12:00')).precipHr, 0.16));
+  assert.ok(near(gap.frame(Date.parse('2026-10-09T12:07:30Z')).precip, 0.045), 'and on in a straight line to the next slot');
+  assert.equal(gap.min15[2].precip, 0, 'the series keeps what the API sent: the nowcast bars and its own gap rule read it');
+
+  // An onset and an ending have a dry neighbour, so their dry slots stay dry.
+  assert.equal((await frames({ hourly: hourly([0.1, 0.1, 0.1]), minutely_15: quarter([0, 0, 0, 0.05, 0.05]) })).frame(at('12:00')).precip, 0);
+  assert.equal((await frames({ hourly: hourly([0.1, 0.1, 0.1]), minutely_15: quarter([0.03, 0.03, 0, 0, 0]) })).frame(at('12:00')).precip, 0);
+  // A slot with no value is not a dry slot: the frame takes the next sample, as it did (0.05), not the bridge (0.04).
+  assert.equal((await frames({ hourly: hourly([0.1, 0.1, 0.1]), minutely_15: quarter([0.03, 0.03, null, 0.05, 0.05]) })).frame(at('12:00')).precip, 0.05);
+  // With no 15-minute series, a dry hour between two wet ones is a dry hour.
+  assert.equal((await frames({ hourly: hourly([0.03, 0, 0.03]) })).frame(at('12:00')).precip, 0);
+});
